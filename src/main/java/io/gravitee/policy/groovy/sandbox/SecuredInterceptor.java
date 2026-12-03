@@ -15,6 +15,7 @@
  */
 package io.gravitee.policy.groovy.sandbox;
 
+import groovy.lang.MetaMethod;
 import groovy.lang.Script;
 import io.gravitee.common.util.MultiValueMap;
 import java.util.Arrays;
@@ -22,6 +23,9 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import org.codehaus.groovy.reflection.CachedMethod;
+import org.codehaus.groovy.runtime.InvokerHelper;
+import org.codehaus.groovy.runtime.MetaClassHelper;
 import org.codehaus.groovy.runtime.MethodClosure;
 import org.kohsuke.groovy.sandbox.GroovyInterceptor;
 import org.slf4j.Logger;
@@ -32,6 +36,9 @@ import org.slf4j.LoggerFactory;
  * @author GraviteeSource Team
  */
 public class SecuredInterceptor extends GroovyInterceptor {
+
+    private static final String GET_AT = "getAt";
+    private static final String PUT_AT = "putAt";
 
     @Override
     public Object onMethodCall(Invoker invoker, Object receiver, String method, Object... args) throws Throwable {
@@ -52,6 +59,18 @@ public class SecuredInterceptor extends GroovyInterceptor {
         // asType(target) reaches the target constructor through trusted Groovy code, bypassing onNewInstance.
         if (isAsTypeToClass(method, args)) {
             guardAsTypeConstruction(receiver, (Class<?>) args[0]);
+        }
+
+        // A string subscript is checked according to what Groovy dispatches it to.
+        if (isStringSubscript(method, args)) {
+            if (dispatchesToOwnMethod(receiver, method, args)) {
+                return onOwnSubscriptMethod(invoker, receiver, method, args);
+            }
+
+            if (!(receiver instanceof Map)) {
+                return onStringSubscript(invoker, receiver, method, args);
+            }
+            // A map entry access falls through to the method rules.
         }
 
         // Special case to handle HttpHeaders.set(Object, Object). Fallback to original method if generic 'set' method is not allowed (or found).
@@ -114,28 +133,36 @@ public class SecuredInterceptor extends GroovyInterceptor {
 
     @Override
     public Object onGetProperty(Invoker invoker, Object receiver, String property) throws Throwable {
-        if (receiver instanceof Script && !property.equals("binding") && !property.equals("metaClass")) {
-            return super.onGetProperty(invoker, receiver, property);
-        }
+        checkGetProperty(receiver, property);
 
-        if (SecuredResolver.getInstance().isGetPropertyAllowed(receiver, property)) {
-            return super.onGetProperty(invoker, receiver, property);
+        return super.onGetProperty(invoker, receiver, property);
+    }
+
+    @Override
+    public Object onSetProperty(Invoker invoker, Object receiver, String property, Object value) throws Throwable {
+        checkSetProperty(receiver, property, value);
+
+        return super.onSetProperty(invoker, receiver, property, value);
+    }
+
+    private void checkGetProperty(Object receiver, String property) {
+        if (isScriptVariable(receiver, property) || SecuredResolver.getInstance().isGetPropertyAllowed(receiver, property)) {
+            return;
         }
 
         throw new SecurityException("Failed to resolve getter method or field [" + prettyPrint(receiver, property) + "]");
     }
 
-    @Override
-    public Object onSetProperty(Invoker invoker, Object receiver, String property, Object value) throws Throwable {
-        if (receiver instanceof Script && !property.equals("binding") && !property.equals("metaClass")) {
-            return super.onSetProperty(invoker, receiver, property, value);
-        }
-
-        if (SecuredResolver.getInstance().isSetPropertyAllowed(receiver, property, value)) {
-            return super.onSetProperty(invoker, receiver, property, value);
+    private void checkSetProperty(Object receiver, String property, Object value) {
+        if (isScriptVariable(receiver, property) || SecuredResolver.getInstance().isSetPropertyAllowed(receiver, property, value)) {
+            return;
         }
 
         throw new SecurityException("Failed to resolve setter method or field [" + prettyPrint(receiver, property, value) + "]");
+    }
+
+    private static boolean isScriptVariable(Object receiver, String property) {
+        return receiver instanceof Script && !property.equals("binding") && !property.equals("metaClass");
     }
 
     @Override
@@ -162,7 +189,7 @@ public class SecuredInterceptor extends GroovyInterceptor {
             return super.onGetArray(invoker, receiver, index);
         }
 
-        return onMethodCall(invoker, receiver, "getAt", index);
+        return onMethodCall(invoker, receiver, GET_AT, index);
     }
 
     @Override
@@ -171,7 +198,7 @@ public class SecuredInterceptor extends GroovyInterceptor {
             return super.onSetArray(invoker, receiver, index, value);
         }
 
-        return onMethodCall(invoker, receiver, "putAt", index, value);
+        return onMethodCall(invoker, receiver, PUT_AT, index, value);
     }
 
     private String prettyPrint(Object receiver, String method, Object... args) {
@@ -189,6 +216,99 @@ public class SecuredInterceptor extends GroovyInterceptor {
 
     private boolean isArrayAccess(Object receiver, Object index) {
         return (receiver.getClass().isArray() || List.class.isAssignableFrom(receiver.getClass())) && index instanceof Integer;
+    }
+
+    private static boolean isStringSubscript(String method, Object[] args) {
+        return (
+            (method.equals(GET_AT) && args.length == 1 && args[0] instanceof CharSequence) ||
+            (method.equals(PUT_AT) && args.length == 2 && args[0] instanceof CharSequence)
+        );
+    }
+
+    /**
+     * Whether Groovy runs a getAt/putAt declared by the receiver's class (such as the bindable headers' getAt) rather
+     * than a default Groovy method (DGM). Only the declared one has to be allowed then, whatever the DGM rules say.
+     */
+    private static boolean dispatchesToOwnMethod(Object receiver, String method, Object[] args) {
+        MetaMethod target = InvokerHelper.getMetaClass(receiver).pickMethod(method, MetaClassHelper.convertToTypeArray(args));
+
+        return target instanceof CachedMethod;
+    }
+
+    private Object onOwnSubscriptMethod(Invoker invoker, Object receiver, String method, Object[] args) throws Throwable {
+        if (SecuredResolver.getInstance().isOwnMethodAllowed(receiver, method, args)) {
+            return super.onMethodCall(invoker, receiver, method, args);
+        }
+
+        throw new SecurityException("Failed to resolve method [ " + prettyPrint(receiver, method, args) + " ]");
+    }
+
+    /**
+     * Applies the property rules to {@code receiver[name]}, then dispatches with the name rendered once, so the name
+     * checked is the name accessed.
+     */
+    private Object onStringSubscript(Invoker invoker, Object receiver, String method, Object[] args) throws Throwable {
+        String name = args[0].toString();
+
+        if (method.equals(GET_AT)) {
+            checkSubscriptGet(receiver, name);
+            return super.onMethodCall(invoker, receiver, method, name);
+        }
+
+        checkSetProperty(receiver, name, args[1]);
+        return super.onMethodCall(invoker, receiver, method, name, args[1]);
+    }
+
+    /**
+     * On a collection, getAt(String) reads the property from every element (spread), so each element must allow it.
+     */
+    private void checkSubscriptGet(Object receiver, String name) {
+        if (receiver instanceof Collection<?> collection) {
+            for (Object element : collection) {
+                checkSpreadElementGet(element, name);
+            }
+            return;
+        }
+
+        checkGetProperty(receiver, name);
+    }
+
+    /**
+     * Mirrors how Groovy reads a property from one spread element: a map yields its entry, a nested collection
+     * without such a property of its own spreads again, anything else follows the property rules.
+     */
+    private void checkSpreadElementGet(Object element, String name) {
+        if (element == null || element instanceof Map) {
+            return;
+        }
+
+        if (element instanceof Collection<?> && !hasOwnProperty(element, name)) {
+            checkSubscriptGet(element, name);
+            return;
+        }
+
+        checkGetProperty(element, name);
+    }
+
+    /**
+     * Any declared field counts, whatever its visibility, so a nested collection's own state is never mistaken for a
+     * spread.
+     */
+    private static boolean hasOwnProperty(Object object, String name) {
+        if (InvokerHelper.getMetaClass(object).hasProperty(object, name) != null) {
+            return true;
+        }
+
+        for (Class<?> type = object.getClass(); type != null; type = type.getSuperclass()) {
+            try {
+                type.getDeclaredField(name);
+                return true;
+            } catch (NoSuchFieldException e) {
+                // Not declared at this level, keep looking up the hierarchy.
+            }
+        }
+
+        return false;
     }
 
     private static boolean isClosureInvocation(String method) {

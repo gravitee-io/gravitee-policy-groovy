@@ -473,7 +473,6 @@ method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt int[] groovy.lang.
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt int[] groovy.lang.Range
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt int[] java.util.Collection
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.lang.Iterable int
-method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.lang.Object java.lang.String
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.lang.Object[] groovy.lang.EmptyRange
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.lang.Object[] groovy.lang.IntRange
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.lang.Object[] groovy.lang.ObjectRange
@@ -481,7 +480,6 @@ method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.lang.Object[]
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.lang.Object[] java.util.Collection
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.util.BitSet groovy.lang.IntRange
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.util.BitSet int
-method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.util.Collection java.lang.String
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.util.Iterator int
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.util.List groovy.lang.EmptyRange
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.util.List groovy.lang.Range
@@ -498,7 +496,6 @@ method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt short[] groovy.lan
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt short[] groovy.lang.Range
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt short[] java.util.Collection
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getAtImpl java.lang.Object[] int
-method org.codehaus.groovy.runtime.DefaultGroovyMethods getAtIterable java.lang.Iterable java.lang.String java.util.List
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getIndices boolean[]
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getIndices byte[]
 method org.codehaus.groovy.runtime.DefaultGroovyMethods getIndices char[]
@@ -730,7 +727,6 @@ method org.codehaus.groovy.runtime.DefaultGroovyMethods primitiveArrayGet java.l
 method org.codehaus.groovy.runtime.DefaultGroovyMethods primitiveArrayPut java.lang.Object int java.lang.Object
 method org.codehaus.groovy.runtime.DefaultGroovyMethods push java.util.List java.lang.Object
 method org.codehaus.groovy.runtime.DefaultGroovyMethods putAll java.util.Map java.util.Collection
-method org.codehaus.groovy.runtime.DefaultGroovyMethods putAt java.lang.Object java.lang.String java.lang.Object
 method org.codehaus.groovy.runtime.DefaultGroovyMethods putAt java.util.BitSet groovy.lang.IntRange boolean
 method org.codehaus.groovy.runtime.DefaultGroovyMethods putAt java.util.BitSet int boolean
 method org.codehaus.groovy.runtime.DefaultGroovyMethods putAt java.util.List groovy.lang.EmptyRange java.lang.Object

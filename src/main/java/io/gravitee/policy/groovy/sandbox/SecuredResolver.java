@@ -100,6 +100,10 @@ public class SecuredResolver {
 
     private static final String AS_TYPE_CONSTRUCTION_KEY = "asType#<init>";
 
+    // Prefixes the decision key of an own-method check, which must not share a key with the same member checked with
+    // the DGM fallback.
+    private static final String OWN_METHOD_KEY_PREFIX = "own#";
+
     private static Map<Class<?>, List<Method>> methodsByType;
     private static Map<Class<?>, List<Field>> fieldsByType;
     private static Map<Class<?>, List<Constructor<?>>> constructorsByType;
@@ -293,6 +297,25 @@ public class SecuredResolver {
         resolved.put(key, methodAllowed);
 
         return methodAllowed;
+    }
+
+    /**
+     * Whether the receiver's own class hierarchy declares an allowed method of this name, without falling back to the
+     * default Groovy methods (DGM). Distinguishes a class's own {@code getAt}/{@code putAt} from the generic DGM ones.
+     */
+    public boolean isOwnMethodAllowed(Object object, String methodName, Object... methodArgs) {
+        Class<?> objectClass = object instanceof Class ? (Class<?>) object : object.getClass();
+        String key = OWN_METHOD_KEY_PREFIX + getKey(objectClass, methodName, methodArgs);
+        Boolean cachedDecision = resolved.get(key);
+
+        if (cachedDecision != null) {
+            return cachedDecision;
+        }
+
+        boolean allowed = isMethodAllowed(objectClass, methodName, getClasses(methodArgs));
+        resolved.put(key, allowed);
+
+        return allowed;
     }
 
     private boolean isMethodAllowed(Class<?> clazz, String methodName, Class<?>[] argumentClasses) {
