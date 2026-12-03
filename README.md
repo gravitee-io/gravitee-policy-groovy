@@ -467,6 +467,13 @@ spec:
 
 ## Changelog
 
+#### [5.2.1](https://github.com/gravitee-io/gravitee-policy-groovy/compare/5.2.0...5.2.1) (2026-12-03)
+
+
+##### Bug Fixes
+
+* **sandbox:** apply property rules to subscript access ([5fee377](https://github.com/gravitee-io/gravitee-policy-groovy/commit/5fee377bae3f763db602d481401f8b2a97c7ee7d))
+
 ### [5.2.0](https://github.com/gravitee-io/gravitee-policy-groovy/compare/5.1.3...5.2.0) (2026-11-19)
 
 
