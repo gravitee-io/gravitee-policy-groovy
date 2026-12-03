@@ -98,6 +98,8 @@ public class SecuredResolver {
 
     private static final List<String> ALLOWED_ARRAY_NATIVE_METHODS = Arrays.asList("getAt", "putAt", "getLength");
 
+    private static final String AS_TYPE_CONSTRUCTION_KEY = "asType#<init>";
+
     private static Map<Class<?>, List<Method>> methodsByType;
     private static Map<Class<?>, List<Field>> fieldsByType;
     private static Map<Class<?>, List<Constructor<?>>> constructorsByType;
@@ -174,6 +176,33 @@ public class SecuredResolver {
         resolved.put(key, constructorAllowed);
 
         return constructorAllowed;
+    }
+
+    /**
+     * Whether {@code asType} may instantiate the given target. The constructor it calls depends on the
+     * source's elements, so the target is allowed only when it is script-defined or every declared constructor is
+     * whitelisted: a partly whitelisted class would otherwise be reachable through its non-whitelisted constructors.
+     */
+    public boolean isAsTypeConstructionAllowed(Class<?> target) {
+        // Cannot collide with a member key, which always ends with its argument classes in brackets.
+        String key = target + "#" + AS_TYPE_CONSTRUCTION_KEY;
+        Boolean cachedDecision = resolved.get(key);
+
+        if (cachedDecision != null) {
+            return cachedDecision;
+        }
+
+        boolean allowed = isGroovyScriptDefinedClass(target) || hasOnlyWhitelistedConstructors(target);
+        resolved.put(key, allowed);
+
+        return allowed;
+    }
+
+    private boolean hasOnlyWhitelistedConstructors(Class<?> target) {
+        Constructor<?>[] constructors = target.getDeclaredConstructors();
+        List<Constructor<?>> whitelisted = constructorsByType.getOrDefault(target, emptyList());
+
+        return constructors.length > 0 && Arrays.stream(constructors).allMatch(whitelisted::contains);
     }
 
     public boolean isGetPropertyAllowed(Object object, String propertyName) {
