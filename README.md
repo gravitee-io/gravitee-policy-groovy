@@ -426,6 +426,14 @@ spec:
 
 ## Changelog
 
+#### [4.3.9](https://github.com/gravitee-io/gravitee-policy-groovy/compare/4.3.8...4.3.9) (2026-12-03)
+
+
+##### Bug Fixes
+
+* **sandbox:** apply property rules to subscript access ([c6eb765](https://github.com/gravitee-io/gravitee-policy-groovy/commit/c6eb765316775e441dca75dcf00ff5b2da2f616b))
+* **sandbox:** restrict asType, method closures and XmlSlurper as on 5.x ([f7368c0](https://github.com/gravitee-io/gravitee-policy-groovy/commit/f7368c09bb09e3f6dc68a7d2597cbd29f488e7ac))
+
 #### [4.3.8](https://github.com/gravitee-io/gravitee-policy-groovy/compare/4.3.7...4.3.8) (2026-09-04)
 
 
