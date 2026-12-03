@@ -484,6 +484,13 @@ spec:
 
 ## Changelog
 
+#### [5.2.2](https://github.com/gravitee-io/gravitee-policy-groovy/compare/5.2.1...5.2.2) (2026-12-03)
+
+
+##### Bug Fixes
+
+* **http:** bound the body that Groovy content scripts aggregate ([a04da22](https://github.com/gravitee-io/gravitee-policy-groovy/commit/a04da22693a8142c05ad6982c699f7bf660f14f2))
+
 #### [5.2.1](https://github.com/gravitee-io/gravitee-policy-groovy/compare/5.2.0...5.2.1) (2026-12-03)
 
 
