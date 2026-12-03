@@ -13,3 +13,15 @@ This whitelist should address the majority of possible use cases. If you have sp
     * Start with `new` to allow a specific constructor (complete signature)
     * Start with `field` to allow access to a specific field of a class
     * Start with `annotation` to allow use of a specific annotation
+
+### Maximum content size
+
+When a script reads the request or response content (`readContent`, or an `onRequestContentScript` / `onResponseContentScript`), the gateway loads the whole body in memory before the script runs. To cap the size of that body, set `groovy.content.maxSize` in the `gravitee.yml` file, as a number of bytes or a size with a unit (`B`, `KB`, `MB`, `GB`, multiples of 1024, for example `10MB`):
+
+* The body is counted while it arrives, and the policy stops as soon as it exceeds the limit, without loading the rest.
+* An oversized request is rejected with `413 Payload Too Large`, and an oversized response is replaced with `500 Internal Server Error`. Both use the `GROOVY_CONTENT_TOO_LARGE` error key.
+* On the v4 engine (v4 APIs, and v2 APIs on the v4 emulation engine), streamed bodies (server-sent events, gRPC, `application/octet-stream` without a content length, WebSocket) are not loaded by content scripts and are not limited. In the legacy v3 execution mode, every body read by a content script is limited.
+* The setting is unset by default, which leaves the body size unlimited. A value of `0` or less also means no limit.
+* Any other value, such as `10mb` or `1.5MB`, is invalid: the gateway logs an error and, until the value is fixed, content scripts reject every non-empty body with the `GROOVY_CONTENT_TOO_LARGE` error, so a typo never turns the limit off silently.
+
+A script that parses and serializes the content can allocate several copies of the body, so choose a limit well below the gateway heap.

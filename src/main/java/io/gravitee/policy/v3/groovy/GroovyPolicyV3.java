@@ -15,6 +15,11 @@
  */
 package io.gravitee.policy.v3.groovy;
 
+import static io.gravitee.common.http.HttpStatusCode.INTERNAL_SERVER_ERROR_500;
+import static io.gravitee.common.http.HttpStatusCode.REQUEST_ENTITY_TOO_LARGE_413;
+import static io.gravitee.policy.groovy.ContentSizeLimit.CONTENT_TOO_LARGE_KEY;
+import static io.gravitee.policy.groovy.ContentSizeLimit.REQUEST_TOO_LARGE_MESSAGE;
+import static io.gravitee.policy.groovy.ContentSizeLimit.RESPONSE_TOO_LARGE_MESSAGE;
 import static io.gravitee.policy.groovy.model.GroovyBindings.*;
 
 import groovy.lang.Binding;
@@ -31,6 +36,7 @@ import io.gravitee.policy.api.annotations.OnRequest;
 import io.gravitee.policy.api.annotations.OnRequestContent;
 import io.gravitee.policy.api.annotations.OnResponse;
 import io.gravitee.policy.api.annotations.OnResponseContent;
+import io.gravitee.policy.groovy.ContentSizeLimit;
 import io.gravitee.policy.groovy.PolicyResult;
 import io.gravitee.policy.groovy.configuration.GroovyPolicyConfiguration;
 import io.gravitee.policy.groovy.sandbox.SecuredGroovyShell;
@@ -62,6 +68,21 @@ public class GroovyPolicyV3 {
         private static final SecuredGroovyShell INSTANCE = new SecuredGroovyShell(true);
     }
 
+    /**
+     * Wraps a content stream so it fails the chain once the body exceeds {@link ContentSizeLimit#maxSize()}, when set.
+     */
+    private static ReadWriteStream<Buffer> limitContentSize(
+        ReadWriteStream<Buffer> stream,
+        Request request,
+        PolicyChain policyChain,
+        io.gravitee.policy.api.PolicyResult tooLarge
+    ) {
+        long maxSize = ContentSizeLimit.maxSize();
+        return maxSize == ContentSizeLimit.NO_LIMIT
+            ? stream
+            : new ContentSizeLimitingStream(stream, maxSize, request.id(), policyChain, tooLarge);
+    }
+
     public GroovyPolicyV3(GroovyPolicyConfiguration configuration) {
         this.configuration = configuration;
     }
@@ -90,7 +111,7 @@ public class GroovyPolicyV3 {
         String script = configuration.getOnResponseContentScript();
 
         if (script != null && !script.trim().isEmpty()) {
-            return TransformableResponseStreamBuilder.on(response)
+            ReadWriteStream<Buffer> stream = TransformableResponseStreamBuilder.on(response)
                 .chain(policyChain)
                 .transform(buffer -> {
                     try {
@@ -127,6 +148,12 @@ public class GroovyPolicyV3 {
                     return null;
                 })
                 .build();
+            return limitContentSize(
+                stream,
+                request,
+                policyChain,
+                io.gravitee.policy.api.PolicyResult.failure(CONTENT_TOO_LARGE_KEY, INTERNAL_SERVER_ERROR_500, RESPONSE_TOO_LARGE_MESSAGE)
+            );
         }
 
         return null;
@@ -142,7 +169,7 @@ public class GroovyPolicyV3 {
         String script = configuration.getOnRequestContentScript();
 
         if (script != null && !script.trim().isEmpty()) {
-            return TransformableRequestStreamBuilder.on(request)
+            ReadWriteStream<Buffer> stream = TransformableRequestStreamBuilder.on(request)
                 .chain(policyChain)
                 .transform(buffer -> {
                     try {
@@ -180,6 +207,12 @@ public class GroovyPolicyV3 {
                     return null;
                 })
                 .build();
+            return limitContentSize(
+                stream,
+                request,
+                policyChain,
+                io.gravitee.policy.api.PolicyResult.failure(CONTENT_TOO_LARGE_KEY, REQUEST_ENTITY_TOO_LARGE_413, REQUEST_TOO_LARGE_MESSAGE)
+            );
         }
 
         return null;

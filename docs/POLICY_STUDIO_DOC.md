@@ -280,5 +280,6 @@ The error keys sent by this policy are as follows:
 | Key |
 | ---  |
 | GROOVY_EXECUTION_FAILURE |
+| GROOVY_CONTENT_TOO_LARGE |
 
 
