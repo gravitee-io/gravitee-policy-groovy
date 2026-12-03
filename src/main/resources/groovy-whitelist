@@ -1343,3 +1343,5 @@ method org.codehaus.groovy.runtime.StringGroovyMethods tokenize java.lang.CharSe
 method org.codehaus.groovy.runtime.StringGroovyMethods tokenize java.lang.CharSequence java.lang.CharSequence
 method org.codehaus.groovy.runtime.StringGroovyMethods tokenize java.lang.CharSequence java.lang.Character
 method org.codehaus.groovy.runtime.StringGroovyMethods uncapitalize java.lang.CharSequence
+method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.util.Map java.lang.Object
+method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.lang.Object java.lang.String
