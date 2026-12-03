@@ -1,3 +1,5 @@
 rows:
     - data:
           key: GROOVY_EXECUTION_FAILURE
+    - data:
+          key: GROOVY_CONTENT_TOO_LARGE

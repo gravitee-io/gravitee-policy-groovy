@@ -15,10 +15,13 @@
  */
 package io.gravitee.policy.v3.groovy;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.gravitee.common.http.HttpStatusCode;
 import io.gravitee.gateway.api.ExecutionContext;
 import io.gravitee.gateway.api.Request;
@@ -28,6 +31,7 @@ import io.gravitee.gateway.api.http.HttpHeaders;
 import io.gravitee.gateway.api.stream.ReadWriteStream;
 import io.gravitee.policy.api.PolicyChain;
 import io.gravitee.policy.api.PolicyResult;
+import io.gravitee.policy.groovy.ContentSizeLimitTestSupport;
 import io.gravitee.policy.groovy.configuration.GroovyPolicyConfiguration;
 import io.gravitee.reporter.api.http.Metrics;
 import java.io.*;
@@ -63,6 +67,32 @@ public class GroovyPolicyV3Test {
     public void init() {
         MockitoAnnotations.openMocks(this);
         when(request.metrics()).thenReturn(Metrics.on(System.currentTimeMillis()).build());
+    }
+
+    @Test
+    public void shouldLogRequestIdWhenContentExceedsMaxSize() {
+        when(request.id()).thenReturn("request-42");
+        when(request.headers()).thenReturn(HttpHeaders.create());
+        when(configuration.getOnRequestContentScript()).thenReturn("request.content");
+        ContentSizeLimitTestSupport.maxSize(4);
+        ListAppender<ILoggingEvent> logs = ContentSizeLimitTestSupport.captureLogs();
+        try {
+            ReadWriteStream<Buffer> stream = new GroovyPolicyV3(configuration).onRequestContent(
+                request,
+                response,
+                executionContext,
+                policyChain
+            );
+
+            stream.write(Buffer.buffer("12345"));
+
+            assertThat(logs.list)
+                .extracting(ILoggingEvent::getFormattedMessage)
+                .anySatisfy(message -> assertThat(message).contains("request-42").contains(" 4 bytes"));
+        } finally {
+            ContentSizeLimitTestSupport.releaseLogs(logs);
+            ContentSizeLimitTestSupport.resetMaxSize();
+        }
     }
 
     @Test

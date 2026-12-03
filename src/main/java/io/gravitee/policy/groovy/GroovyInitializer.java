@@ -65,5 +65,6 @@ public class GroovyInitializer implements PolicyContext, PolicyContextProviderAw
     public void setPolicyContextProvider(PolicyContextProvider policyContextProvider) {
         this.environment = policyContextProvider.getComponent(Environment.class);
         this.classLoaderLegacyMode = environment.getProperty("classloader.legacy.enabled", Boolean.class, true);
+        ContentSizeLimit.configure(environment);
     }
 }

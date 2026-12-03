@@ -10,6 +10,8 @@ snippets:
               list:
                 - method com.acme.common.Strings toTitleCase java.lang.String
                 - class com.acme.common.Strings
+            content:
+              maxSize: 10MB
     - title: "Environment variables (Helm)"
       language: YAML
       content: >-
@@ -21,3 +23,5 @@ snippets:
                 value: "method com.acme.common.Strings toTitleCase java.lang.String"
               - name: GRAVITEE_GROOVY_WHITELIST_LIST_1
                 value: "class com.acme.common.Strings"
+              - name: GRAVITEE_GROOVY_CONTENT_MAXSIZE
+                value: "10MB"

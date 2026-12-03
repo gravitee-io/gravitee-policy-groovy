@@ -16,6 +16,10 @@
 package io.gravitee.policy.groovy;
 
 import static io.gravitee.common.http.HttpStatusCode.INTERNAL_SERVER_ERROR_500;
+import static io.gravitee.common.http.HttpStatusCode.REQUEST_ENTITY_TOO_LARGE_413;
+import static io.gravitee.policy.groovy.ContentSizeLimit.CONTENT_TOO_LARGE_KEY;
+import static io.gravitee.policy.groovy.ContentSizeLimit.REQUEST_TOO_LARGE_MESSAGE;
+import static io.gravitee.policy.groovy.ContentSizeLimit.RESPONSE_TOO_LARGE_MESSAGE;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
@@ -40,6 +44,9 @@ import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Flowable;
 import io.reactivex.rxjava3.core.Maybe;
 import io.reactivex.rxjava3.schedulers.Schedulers;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.common.protocol.Errors;
 
@@ -51,6 +58,8 @@ import org.apache.kafka.common.protocol.Errors;
 public class GroovyPolicy extends GroovyPolicyV3 implements Policy, KafkaPolicy {
 
     public static final String SCRIPT_EXECUTION_ERROR_MESSAGE = "An error occurred while executing Groovy script";
+    private static final String INTERNAL_SERVER_ERROR = "Internal Server Error";
+    private static final String EXECUTION_FAILURE_KEY = "GROOVY_EXECUTION_FAILURE";
     /**
      * @see GroovyPolicyConfiguration#getScripts()
      */
@@ -97,15 +106,19 @@ public class GroovyPolicy extends GroovyPolicyV3 implements Policy, KafkaPolicy 
     }
 
     private Completable onRequestContent(HttpExecutionContext ctx) {
-        return ctx
-            .request()
-            .onBody(bodyBuffer ->
-                bodyBuffer
-                    .defaultIfEmpty(Buffer.buffer())
-                    .flatMapMaybe(buffer ->
-                        onHttpContent(ctx, buffer, ctx.request().headers(), GroovyBindings.bindRequestContent(ctx, buffer))
-                    )
-            );
+        var request = ctx.request();
+        var aggregating = limitContentSize(
+            ctx,
+            request::chunks,
+            request::chunks,
+            new ExecutionFailure(REQUEST_ENTITY_TOO_LARGE_413).key(CONTENT_TOO_LARGE_KEY).message(REQUEST_TOO_LARGE_MESSAGE)
+        );
+        return request.onBody(bodyBuffer -> {
+            aggregating.set(true);
+            return bodyBuffer
+                .defaultIfEmpty(Buffer.buffer())
+                .flatMapMaybe(buffer -> onHttpContent(ctx, buffer, request.headers(), GroovyBindings.bindRequestContent(ctx, buffer)));
+        });
     }
 
     @Override
@@ -131,15 +144,53 @@ public class GroovyPolicy extends GroovyPolicyV3 implements Policy, KafkaPolicy 
     }
 
     private Completable onResponseContent(HttpExecutionContext ctx) {
-        return ctx
-            .response()
-            .onBody(bodyBuffer ->
-                bodyBuffer
-                    .defaultIfEmpty(Buffer.buffer())
-                    .flatMapMaybe(buffer ->
-                        onHttpContent(ctx, buffer, ctx.response().headers(), GroovyBindings.bindResponseContent(ctx, buffer))
-                    )
-            );
+        var response = ctx.response();
+        var aggregating = limitContentSize(
+            ctx,
+            response::chunks,
+            response::chunks,
+            new ExecutionFailure(INTERNAL_SERVER_ERROR_500).key(CONTENT_TOO_LARGE_KEY).message(RESPONSE_TOO_LARGE_MESSAGE)
+        );
+        return response.onBody(bodyBuffer -> {
+            aggregating.set(true);
+            return bodyBuffer
+                .defaultIfEmpty(Buffer.buffer())
+                .flatMapMaybe(buffer -> onHttpContent(ctx, buffer, response.headers(), GroovyBindings.bindResponseContent(ctx, buffer)));
+        });
+    }
+
+    /**
+     * Counts the body chunks on their way to aggregation and interrupts the execution as soon as they exceed
+     * {@link ContentSizeLimit#maxSize()}, so the body is never held in full. The returned flag is set once the gateway
+     * actually aggregates the body: a streamed body is not aggregated, the script does not run on it, and it is not
+     * limited.
+     */
+    private AtomicBoolean limitContentSize(
+        HttpExecutionContext ctx,
+        Supplier<Flowable<Buffer>> chunks,
+        Consumer<Flowable<Buffer>> replaceChunks,
+        ExecutionFailure tooLarge
+    ) {
+        var aggregating = new AtomicBoolean();
+        long maxSize = ContentSizeLimit.maxSize();
+        if (maxSize == ContentSizeLimit.NO_LIMIT) {
+            return aggregating;
+        }
+        var upstream = chunks.get();
+        replaceChunks.accept(
+            Flowable.defer(() -> {
+                long[] received = { 0 };
+                return upstream.concatMap(chunk -> {
+                    received[0] += chunk.length();
+                    if (aggregating.get() && received[0] > maxSize) {
+                        ContentSizeLimit.logExceeded(ctx.request().id(), maxSize);
+                        return ctx.interruptWith(tooLarge).toFlowable();
+                    }
+                    return Flowable.just(chunk);
+                });
+            })
+        );
+        return aggregating;
     }
 
     private Maybe<Buffer> onHttpContent(HttpExecutionContext ctx, Buffer bodyBuffer, HttpHeaders headers, Binding binding) {
@@ -157,10 +208,7 @@ public class GroovyPolicy extends GroovyPolicyV3 implements Policy, KafkaPolicy 
             .onErrorResumeNext(e -> {
                 log.error(SCRIPT_EXECUTION_ERROR_MESSAGE, e);
                 return ctx.interruptBodyWith(
-                    new ExecutionFailure(INTERNAL_SERVER_ERROR_500)
-                        .key("GROOVY_EXECUTION_FAILURE")
-                        .message("Internal Server Error")
-                        .cause(e)
+                    new ExecutionFailure(INTERNAL_SERVER_ERROR_500).key(EXECUTION_FAILURE_KEY).message(INTERNAL_SERVER_ERROR).cause(e)
                 );
             })
             .flatMap(content -> {
@@ -203,10 +251,7 @@ public class GroovyPolicy extends GroovyPolicyV3 implements Policy, KafkaPolicy 
             .onErrorResumeNext(e -> {
                 log.error(SCRIPT_EXECUTION_ERROR_MESSAGE, e);
                 return ctx.interruptWith(
-                    new ExecutionFailure(INTERNAL_SERVER_ERROR_500)
-                        .key("GROOVY_EXECUTION_FAILURE")
-                        .message("Internal Server Error")
-                        .cause(e)
+                    new ExecutionFailure(INTERNAL_SERVER_ERROR_500).key(EXECUTION_FAILURE_KEY).message(INTERNAL_SERVER_ERROR).cause(e)
                 );
             })
             .andThen(
@@ -249,10 +294,7 @@ public class GroovyPolicy extends GroovyPolicyV3 implements Policy, KafkaPolicy 
             .evaluateRx(script, binding)
             .onErrorResumeNext(e ->
                 ctx.interruptMessageWith(
-                    new ExecutionFailure(INTERNAL_SERVER_ERROR_500)
-                        .key("GROOVY_EXECUTION_FAILURE")
-                        .message("Internal Server Error")
-                        .cause(e)
+                    new ExecutionFailure(INTERNAL_SERVER_ERROR_500).key(EXECUTION_FAILURE_KEY).message(INTERNAL_SERVER_ERROR).cause(e)
                 )
             )
             .flatMap(content -> {
