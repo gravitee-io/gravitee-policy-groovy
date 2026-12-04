@@ -16,15 +16,27 @@
 package io.gravitee.policy.groovy.sandbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import groovy.lang.Binding;
+import io.gravitee.common.security.jwt.LazyJWT;
+import io.gravitee.common.util.URIUtils;
+import io.gravitee.gateway.reactive.api.message.DefaultMessage;
+import io.gravitee.policy.groovy.model.message.BindableMessageAttributes;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
 
 /**
  * Subscript access in scripts: maps, numeric indexes and classes declaring their own {@code getAt}/{@code putAt} keep
@@ -33,15 +45,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 class SubscriptAccessTest {
 
     @BeforeEach
-    void setUp() {
+    @AfterEach
+    void resetWhitelist() {
         SecuredResolver.destroy();
         SecuredResolver.initialize(null);
     }
 
     private Object evaluate(String script) {
+        return evaluate(script, new HashMap<>(Map.of("k", "v")));
+    }
+
+    private Object evaluate(String script, Object attrs) {
         Binding binding = new Binding();
-        Map<String, Object> attrs = new HashMap<>();
-        attrs.put("k", "v");
         binding.setVariable("attrs", attrs);
         return new SecuredGroovyShell().evaluate(script, binding);
     }
@@ -105,5 +120,91 @@ class SubscriptAccessTest {
     @Test
     void script_binding_variable_by_subscript_matches_the_dotted_form() {
         assertThat(evaluate("v = 3; this['v']")).isEqualTo(3);
+    }
+
+    static Stream<Map<String, Object>> mapImplementations() {
+        return Stream.of(
+            new HashMap<>(Map.of("k", "v")),
+            new TreeMap<>(Map.of("k", "v")),
+            Collections.synchronizedMap(new HashMap<>(Map.of("k", "v"))),
+            new BindableMessageAttributes(DefaultMessage.builder().build().attribute("k", "v"))
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("mapImplementations")
+    void any_map_implementation_is_read_and_written_by_subscript(Map<String, Object> map) {
+        assertThat(evaluate("attrs['k']", map)).isEqualTo("v");
+        assertThat(evaluate("def n = 'k'; attrs[\"${n}\"]", map)).isEqualTo("v");
+        assertThat(evaluate("attrs['absent']", map)).isNull();
+        assertThat(evaluate("attrs['k'] = 'w'; attrs['k']", map)).isEqualTo("w");
+    }
+
+    @Test
+    void unmodifiable_map_is_read_by_subscript() {
+        assertThat(evaluate("attrs['k']", Collections.unmodifiableMap(new HashMap<>(Map.of("k", "v"))))).isEqualTo("v");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "method java.util.Map get java.lang.Object,method java.util.Map put java.lang.Object java.lang.Object",
+            "method org.codehaus.groovy.runtime.DefaultGroovyMethods getAt java.util.Map java.lang.Object," +
+                "method org.codehaus.groovy.runtime.DefaultGroovyMethods putAt java.util.Map java.lang.Object java.lang.Object",
+        }
+    )
+    void map_subscript_works_with_a_custom_whitelist(String declarations) {
+        replaceWhitelist(declarations.split(","));
+
+        assertThat(evaluate("attrs['k'] = 'w'; attrs['k']")).isEqualTo("w");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "attrs['k']", "attrs['k'] = 'w'" })
+    void map_subscript_is_refused_when_a_custom_whitelist_allows_no_map_access(String script) {
+        replaceWhitelist("method java.lang.String length");
+
+        assertThatThrownBy(() -> evaluate(script)).isInstanceOf(SecurityException.class);
+    }
+
+    private static void replaceWhitelist(String... declarations) {
+        Map<String, Object> properties = new HashMap<>(Map.of("groovy.whitelist.mode", "replace"));
+        for (int i = 0; i < declarations.length; i++) {
+            properties.put("groovy.whitelist.list[" + i + "]", declarations[i]);
+        }
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new MapPropertySource("whitelist", properties));
+        SecuredResolver.destroy();
+        SecuredResolver.initialize(environment);
+    }
+
+    @Test
+    void query_parameters_are_read_and_written_by_subscript() {
+        assertThat(evaluate("attrs['q'][0]", URIUtils.parameters("/test?q=hello"))).isEqualTo("hello");
+        assertThat(evaluate("attrs['q'] = 'bye'; attrs['q']", URIUtils.parameters("/test?q=hello"))).isEqualTo(List.of("bye"));
+        assertThat(evaluate("attrs['q'] = ['a', 'b']; attrs['q']", URIUtils.parameters("/test?q=hello"))).isEqualTo(
+            evaluate("attrs.q = ['a', 'b']; attrs.q", URIUtils.parameters("/test?q=hello"))
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "attrs['jwt']['claims']['sub']", "attrs.jwt.claims.sub", "attrs['jwt'].getClaims().get('sub')" })
+    void jwt_claims_are_readable(String script) {
+        // Unsigned token whose subject is alice.
+        LazyJWT jwt = new LazyJWT("eyJhbGciOiJub25lIn0.eyJzdWIiOiJhbGljZSJ9.");
+
+        assertThat(evaluate(script, Map.of("jwt", jwt))).isEqualTo("alice");
+        assertThat(evaluate("attrs['jwt']['headers']['alg']", Map.of("jwt", jwt))).isEqualTo("none");
+        assertThat(evaluate("attrs['jwt']['token']", Map.of("jwt", jwt))).isEqualTo(jwt.getToken());
+    }
+
+    @Test
+    void parsed_xml_is_read_by_subscript() {
+        String xml = "def xml = new groovy.util.XmlSlurper().parseText('<order id=\"7\"><item>book</item></order>'); ";
+
+        assertThat(evaluate(xml + "xml['item'].toString()")).isEqualTo("book");
+        assertThat(evaluate(xml + "xml['@id'].toString()")).isEqualTo("7");
+        // A name always selects nodes, even when it is also a Java property: no such element, so no text.
+        assertThat(evaluate(xml + "xml['body']")).hasToString("");
     }
 }

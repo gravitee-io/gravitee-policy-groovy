@@ -17,6 +17,7 @@ package io.gravitee.policy.groovy.sandbox;
 
 import groovy.lang.MetaMethod;
 import groovy.lang.Script;
+import groovy.util.slurpersupport.GPathResult;
 import io.gravitee.common.util.MultiValueMap;
 import java.util.Arrays;
 import java.util.Collection;
@@ -61,16 +62,8 @@ public class SecuredInterceptor extends GroovyInterceptor {
             guardAsTypeConstruction(receiver, (Class<?>) args[0]);
         }
 
-        // A string subscript is checked according to what Groovy dispatches it to.
         if (isStringSubscript(method, args)) {
-            if (dispatchesToOwnMethod(receiver, method, args)) {
-                return onOwnSubscriptMethod(invoker, receiver, method, args);
-            }
-
-            if (!(receiver instanceof Map)) {
-                return onStringSubscript(invoker, receiver, method, args);
-            }
-            // A map entry access falls through to the method rules.
+            return onStringSubscript(invoker, receiver, method, args);
         }
 
         // Special case to handle HttpHeaders.set(Object, Object). Fallback to original method if generic 'set' method is not allowed (or found).
@@ -235,6 +228,26 @@ public class SecuredInterceptor extends GroovyInterceptor {
         return target instanceof CachedMethod;
     }
 
+    /**
+     * A string subscript is checked according to what Groovy dispatches it to.
+     */
+    private Object onStringSubscript(Invoker invoker, Object receiver, String method, Object[] args) throws Throwable {
+        if (dispatchesToOwnMethod(receiver, method, args)) {
+            return onOwnSubscriptMethod(invoker, receiver, method, args);
+        }
+
+        if (receiver instanceof Map<?, ?> map) {
+            return onMapSubscript(invoker, map, method, args);
+        }
+
+        // On parsed XML, GPathResult.getProperty only selects nodes and attributes of the document.
+        if (receiver instanceof GPathResult && method.equals(GET_AT)) {
+            return super.onMethodCall(invoker, receiver, method, args[0].toString());
+        }
+
+        return onPropertySubscript(invoker, receiver, method, args);
+    }
+
     private Object onOwnSubscriptMethod(Invoker invoker, Object receiver, String method, Object[] args) throws Throwable {
         if (SecuredResolver.getInstance().isOwnMethodAllowed(receiver, method, args)) {
             return super.onMethodCall(invoker, receiver, method, args);
@@ -244,10 +257,39 @@ public class SecuredInterceptor extends GroovyInterceptor {
     }
 
     /**
+     * Reads or writes the map entry itself, as {@code map.name} does, whatever the map implementation.
+     */
+    private Object onMapSubscript(Invoker invoker, Map<?, ?> receiver, String method, Object[] args) throws Throwable {
+        String name = args[0].toString();
+
+        if (method.equals(GET_AT)) {
+            checkMapAccess(receiver, "get", method, name);
+            return super.onMethodCall(invoker, receiver, method, name);
+        }
+
+        checkMapAccess(receiver, "put", method, name, args[1]);
+        String write = receiver instanceof MultiValueMap ? "set" : "put";
+        // The invoker would run the subscript form again, not this method.
+        InvokerHelper.invokeMethod(receiver, write, new Object[] { name, args[1] });
+        return args[1];
+    }
+
+    /**
+     * A custom whitelist may allow map entries through either the map's own method or its subscript form.
+     */
+    private void checkMapAccess(Map<?, ?> map, String mapMethod, String subscriptMethod, Object... args) {
+        SecuredResolver resolver = SecuredResolver.getInstance();
+
+        if (!resolver.isMethodAllowed(map, mapMethod, args) && !resolver.isMethodAllowed(map, subscriptMethod, args)) {
+            throw new SecurityException("Failed to resolve method [ " + prettyPrint(map, subscriptMethod, args) + " ]");
+        }
+    }
+
+    /**
      * Applies the property rules to {@code receiver[name]}, then dispatches with the name rendered once, so the name
      * checked is the name accessed.
      */
-    private Object onStringSubscript(Invoker invoker, Object receiver, String method, Object[] args) throws Throwable {
+    private Object onPropertySubscript(Invoker invoker, Object receiver, String method, Object[] args) throws Throwable {
         String name = args[0].toString();
 
         if (method.equals(GET_AT)) {
