@@ -426,6 +426,13 @@ spec:
 
 ## Changelog
 
+#### [4.3.10](https://github.com/gravitee-io/gravitee-policy-groovy/compare/4.3.9...4.3.10) (2026-12-04)
+
+
+##### Bug Fixes
+
+* **sandbox:** support subscript access on all maps, jwt claims and xml ([1f12741](https://github.com/gravitee-io/gravitee-policy-groovy/commit/1f12741a6822f6631b754a8c4e1719d4a4bcb01d))
+
 #### [4.3.9](https://github.com/gravitee-io/gravitee-policy-groovy/compare/4.3.8...4.3.9) (2026-12-03)
 
 
