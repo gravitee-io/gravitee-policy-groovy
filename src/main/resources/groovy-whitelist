@@ -104,6 +104,9 @@ method groovy.util.XmlSlurper parse java.io.Reader
 method groovy.util.XmlSlurper parseText java.lang.String
 method groovy.util.XmlSlurper setKeepIgnorableWhitespace boolean
 method groovy.util.XmlSlurper setKeepWhitespace boolean
+method io.gravitee.common.security.jwt.LazyJWT getClaims
+method io.gravitee.common.security.jwt.LazyJWT getHeaders
+method io.gravitee.common.security.jwt.LazyJWT getToken
 method java.lang.Comparable compareTo java.lang.Object
 method java.lang.Enum name
 method java.lang.Enum ordinal
