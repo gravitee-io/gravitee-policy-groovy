@@ -1,3 +1,10 @@
+## [5.2.3](https://github.com/gravitee-io/gravitee-policy-groovy/compare/5.2.2...5.2.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **sandbox:** support subscript access on all maps, jwt claims and xml ([57f0fc3](https://github.com/gravitee-io/gravitee-policy-groovy/commit/57f0fc3424706ac9faedea4dce54daf0a4ac3f3f))
+
 ## [5.2.2](https://github.com/gravitee-io/gravitee-policy-groovy/compare/5.2.1...5.2.2) (2026-12-03)
 
 
