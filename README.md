@@ -426,6 +426,16 @@ spec:
 
 ## Changelog
 
+#### [4.3.11](https://github.com/gravitee-io/gravitee-policy-groovy/compare/4.3.10...4.3.11) (2026-12-09)
+
+
+##### Bug Fixes
+
+* **sandbox:** refine property resolution ([8bf195a](https://github.com/gravitee-io/gravitee-policy-groovy/commit/8bf195abad13b5cb6894d68ebd8314475512cbc1))
+* **sandbox:** refine script class detection ([3f44471](https://github.com/gravitee-io/gravitee-policy-groovy/commit/3f44471ccdbfb65cd690633c0c9ade16bf0cd428))
+* **sandbox:** refine super call resolution ([ceff1c4](https://github.com/gravitee-io/gravitee-policy-groovy/commit/ceff1c4eab868e281369f288f9e6da6ac10b6fbf))
+* **sandbox:** refine typed value handling ([3f3d93b](https://github.com/gravitee-io/gravitee-policy-groovy/commit/3f3d93b84e123346df80aa8389dd46b330aff524))
+
 #### [4.3.10](https://github.com/gravitee-io/gravitee-policy-groovy/compare/4.3.9...4.3.10) (2026-12-04)
 
 
