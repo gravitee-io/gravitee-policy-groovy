@@ -102,6 +102,9 @@ public class SecuredInterceptor extends GroovyInterceptor {
     @Override
     public Object onNewInstance(Invoker invoker, Class receiver, Object... args) throws Throwable {
         if (SecuredResolver.getInstance().isConstructorAllowed(receiver, args)) {
+            if (args.length == 1 && args[0] instanceof Map<?, ?> namedArguments) {
+                ImplicitCasts.checkNamedArguments(receiver, namedArguments);
+            }
             return super.onNewInstance(invoker, receiver, args);
         }
 
@@ -159,7 +162,13 @@ public class SecuredInterceptor extends GroovyInterceptor {
     }
 
     private void checkSetProperty(Object receiver, String property, Object value) {
-        if (isScriptVariable(receiver, property) || SecuredResolver.getInstance().isSetPropertyAllowed(receiver, property, value)) {
+        if (isScriptVariable(receiver, property)) {
+            return;
+        }
+
+        if (SecuredResolver.getInstance().isSetPropertyAllowed(receiver, property, value)) {
+            // Groovy converts the value to the property's declared type, which may call a constructor.
+            ImplicitCasts.checkPropertyWrite(receiver, property, value);
             return;
         }
 
@@ -182,6 +191,7 @@ public class SecuredInterceptor extends GroovyInterceptor {
     @Override
     public Object onSetAttribute(Invoker invoker, Object receiver, String attribute, Object value) throws Throwable {
         if (SecuredResolver.getInstance().isSetPropertyAllowed(receiver, attribute, value)) {
+            ImplicitCasts.checkFieldWrite(receiver, attribute, value);
             return super.onSetAttribute(invoker, receiver, attribute, value);
         }
 
@@ -386,6 +396,9 @@ public class SecuredInterceptor extends GroovyInterceptor {
         }
 
         guardInterfaceCoercion(source, target);
+
+        // The constructors and property writes Groovy runs on its own, for each element of an array target too.
+        ImplicitCasts.check(target, source);
 
         if (reachesConstructorViaAsType(target) && !SecuredResolver.getInstance().isAsTypeConstructionAllowed(target)) {
             throw new SecurityException("Failed to resolve constructor [" + prettyPrint(target, "<init>", source) + "]");

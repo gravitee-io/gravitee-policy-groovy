@@ -18,8 +18,9 @@ package io.gravitee.policy.groovy.sandbox;
 import org.kohsuke.groovy.sandbox.impl.Checker;
 
 /**
- * Entry point of every cast of a sandboxed script ({@code (T) x}, {@code x as T}, typed assignments), in place of
- * {@link Checker#checkedCast}. It adds the checks the sandbox needs on top of the ones {@link Checker} runs.
+ * Entry points of the casts of a sandboxed script, explicit ({@code (T) x}, {@code x as T}) or implicit (a value
+ * converted to the declared type of its destination). They add the checks the sandbox needs on top of the ones
+ * {@link Checker} runs.
  */
 public final class SandboxCasts {
 
@@ -32,6 +33,20 @@ public final class SandboxCasts {
             SecuredInterceptor.guardInterfaceCoercion(exp, clazz);
         }
 
+        // Checker does not follow a map converted to a script class into the property writes it causes.
+        ImplicitCasts.check(clazz, exp);
+
         return Checker.checkedCast(clazz, exp, ignoreAutoboxing, coerce, strict);
+    }
+
+    /**
+     * Inserted by the sandbox transformer wherever Groovy converts a value to a declared type on its own (typed
+     * returns, field initialisers, parameter defaults, assignments to typed variables and fields). Only checks: the
+     * value is returned unchanged and Groovy converts it as usual.
+     */
+    public static Object checkedImplicitCast(Class<?> clazz, Object value) {
+        ImplicitCasts.check(clazz, value);
+
+        return value;
     }
 }

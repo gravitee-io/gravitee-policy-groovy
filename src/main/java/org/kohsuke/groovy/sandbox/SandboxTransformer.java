@@ -20,6 +20,7 @@ import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.Parameter;
+import org.codehaus.groovy.ast.Variable;
 import org.codehaus.groovy.ast.VariableScope;
 import org.codehaus.groovy.ast.expr.*;
 import org.codehaus.groovy.classgen.GeneratorContext;
@@ -37,6 +38,8 @@ import org.kohsuke.groovy.sandbox.impl.SandboxedMethodClosure;
 import static org.codehaus.groovy.ast.expr.ArgumentListExpression.EMPTY_ARGUMENTS;
 import org.codehaus.groovy.ast.stmt.BlockStatement;
 import org.codehaus.groovy.ast.stmt.ExpressionStatement;
+import org.codehaus.groovy.ast.stmt.ReturnStatement;
+import org.codehaus.groovy.classgen.ReturnAdder;
 import org.codehaus.groovy.ast.stmt.Statement;
 import org.codehaus.groovy.runtime.typehandling.DefaultTypeTransformation;
 import static org.codehaus.groovy.syntax.Types.*;
@@ -232,6 +235,7 @@ public class SandboxTransformer extends CompilationCustomizer {
                         p.setInitialExpression(visitor.transform(init));
                     }
                 }
+                ((VisitorImpl) visitor).checkParameterDefaults(c.getParameters());
                 Statement code = c.getCode();
                 List<Statement> body;
                 if (code instanceof BlockStatement) {
@@ -355,12 +359,108 @@ public class SandboxTransformer extends CompilationCustomizer {
             this.clazz = clazz;
         }
 
+        /**
+         * Declared return type of the method being visited when Groovy may convert the returned values to it, null
+         * otherwise and inside closures, whose returned values are not converted.
+         */
+        private ClassNode returnType;
+
         @Override
         public void visitMethod(MethodNode node) {
             if (clazz == null) { // compatibility
                 clazz = node.getDeclaringClass();
             }
-            super.visitMethod(node);
+            ClassNode oldReturnType = returnType;
+            returnType = needsImplicitCastCheck(node.getReturnType()) ? node.getReturnType() : null;
+            try {
+                if (returnType != null && node.getCode() != null) {
+                    // Makes the implicit returns explicit, so that every returned value goes through visitReturnStatement.
+                    new ReturnAdder().visitMethod(node);
+                }
+                super.visitMethod(node);
+            } finally {
+                returnType = oldReturnType;
+            }
+            checkParameterDefaults(node.getParameters());
+        }
+
+        @Override
+        public void visitReturnStatement(ReturnStatement statement) {
+            super.visitReturnStatement(statement);
+            if (returnType != null && !statement.isReturningNullOrVoid()) {
+                // The expression has already been transformed by the super call.
+                statement.setExpression(makeImplicitCastCheck(returnType, statement.getExpression()));
+            }
+        }
+
+        @Override
+        public void visitField(FieldNode node) {
+            super.visitField(node);
+            if (node.hasInitialExpression()) {
+                // The initial value has already been transformed by the super call.
+                node.setInitialValueExpression(makeImplicitCastCheck(node.getType(), node.getInitialValueExpression()));
+            }
+        }
+
+        /**
+         * Wraps the (already transformed) default values of the given parameters, which Groovy converts to the
+         * parameter types.
+         */
+        void checkParameterDefaults(Parameter[] parameters) {
+            if (parameters == null) {
+                return;
+            }
+            for (Parameter p : parameters) {
+                if (p.hasInitialExpression()) {
+                    p.setInitialExpression(makeImplicitCastCheck(p.getType(), p.getInitialExpression()));
+                }
+            }
+        }
+
+        /**
+         * Groovy converts a value to the declared type of its destination, which may call a constructor of that type
+         * (a list or a map converted to a class). Wraps the value in a check of that conversion; the value itself is
+         * left unchanged.
+         */
+        Expression makeImplicitCastCheck(ClassNode type, Expression value) {
+            if (!needsImplicitCastCheck(type)) {
+                return value;
+            }
+            return withLoc(value, new StaticMethodCallExpression(castsClass, "checkedImplicitCast",
+                    new ArgumentListExpression(classExp(type.getPlainNodeReference()), value)));
+        }
+
+        /**
+         * Rewrites an assignment to a local variable or a field of the class itself, which the sandbox does not
+         * intercept, so that the value it stores is checked: {@code a op= b} becomes {@code a = a op b} (a checked
+         * operator call), {@code a ?= b} becomes {@code a = a ?: b}, and the value then goes through the check of its
+         * conversion to the declared type of the destination.
+         */
+        Expression assignment(BinaryExpression be, Expression target, ClassNode type) {
+            Token operation = be.getOperation();
+            Expression value;
+            if (operation.getType() == Types.ASSIGN) {
+                value = be.getRightExpression();
+            } else if (operation.getType() == Types.ELVIS_EQUAL) {
+                value = new ElvisOperatorExpression(target, be.getRightExpression());
+            } else {
+                String text = operation.getText();
+                Token operator = Token.newSymbol(text.substring(0, text.length() - 1), operation.getStartLine(), operation.getStartColumn());
+                if (!text.endsWith("=") || operator.getType() == Types.UNKNOWN) {
+                    throw new SecurityException("Unsupported assignment operator [" + text + "]");
+                }
+                value = new BinaryExpression(target, operator, be.getRightExpression());
+            }
+            value = makeImplicitCastCheck(type, transform(withLoc(be, value)));
+            return withLoc(be, new BinaryExpression(target, ASSIGNMENT_OP, value));
+        }
+
+        /**
+         * The declared type of a local variable referenced by the expression.
+         */
+        ClassNode declaredType(VariableExpression vexp) {
+            Variable variable = vexp.getAccessedVariable();
+            return variable != null ? variable.getOriginType() : vexp.getOriginType();
         }
 
         /**
@@ -424,6 +524,7 @@ public class SandboxTransformer extends CompilationCustomizer {
                                     p.setInitialExpression(transform(init));
                                 }
                             }
+                            checkParameterDefaults(parameters);
                             for (Parameter p : parameters) {
                                 declareVariable(p);
                             }
@@ -433,11 +534,14 @@ public class SandboxTransformer extends CompilationCustomizer {
                         }
                     }
                     boolean old = visitingClosureBody;
+                    ClassNode oldReturnType = returnType;
                     visitingClosureBody = true;
+                    returnType = null;
                     try {
                         ce.getCode().visit(this);
                     } finally {
                         visitingClosureBody = old;
+                        returnType = oldReturnType;
                     }
                 }
             }
@@ -549,7 +653,17 @@ public class SandboxTransformer extends CompilationCustomizer {
             }
 
             if (exp instanceof DeclarationExpression) {
-                handleDeclarations((DeclarationExpression) exp);
+                DeclarationExpression de = (DeclarationExpression) exp;
+                handleDeclarations(de);
+                if (!de.isMultipleAssignmentDeclaration() && !(de.getRightExpression() instanceof EmptyExpression)) {
+                    ClassNode type = de.getVariableExpression().getOriginType();
+                    if (needsImplicitCastCheck(type)) {
+                        DeclarationExpression checked = new DeclarationExpression(de.getVariableExpression(), de.getOperation(),
+                                makeImplicitCastCheck(type, transform(de.getRightExpression())));
+                        checked.addAnnotations(de.getAnnotations());
+                        return withLoc(de, checked);
+                    }
+                }
             }
 
             if (exp instanceof BinaryExpression) {
@@ -567,8 +681,13 @@ public class SandboxTransformer extends CompilationCustomizer {
                     if (lhs instanceof VariableExpression) {
                         VariableExpression vexp = (VariableExpression) lhs;
                         if (isLocalVariable(vexp.getName()) || vexp.getName().equals("this") || vexp.getName().equals("super")) {
-                            // We don't care what sandboxed code does to itself until it starts interacting with outside world
-                            return super.transform(exp);
+                            // We don't care what sandboxed code does to itself until it starts interacting with outside world,
+                            // except for the conversion of the value to the declared type of the variable.
+                            // Declarations are handled above; one without a value must keep its EmptyExpression.
+                            if (be instanceof DeclarationExpression) {
+                                return super.transform(exp);
+                            }
+                            return assignment(be, vexp, declaredType(vexp));
                         } else {
                             // if the variable is not in-scope local variable, it gets treated as a property access with implicit this.
                             // see AsmClassGenerator.visitVariableExpression and processClassVariable.
@@ -590,8 +709,7 @@ public class SandboxTransformer extends CompilationCustomizer {
                             if (receiver instanceof VariableExpression && ((VariableExpression) receiver).getName().equals("this")) {
                                 FieldNode field = clazz != null ? clazz.getField(pe.getPropertyAsString()) : null;
                                 if (field != null) { // could also verify that it is final, but not necessary
-                                    // cf. BinaryExpression.transformExpression; super.transform(exp) transforms the LHS to checkedGetProperty
-                                    return new BinaryExpression(lhs, be.getOperation(), transform(be.getRightExpression()));
+                                    return assignment(be, lhs, field.getType());
                                 } // else this is a property which we need to check
                             }
                             if (interceptProperty)
@@ -617,7 +735,9 @@ public class SandboxTransformer extends CompilationCustomizer {
                         // generation for AttributeExpression/PropertyExpression in AsmClassGenerator, for example,
                         // the receiver for the expression is always referenced indirectly via the stack, so we
                         // are limited in what we can do at this level.
-                        return super.transform(exp);
+                        // The value is still converted to the field type, so that conversion is checked.
+                        FieldExpression fe = (FieldExpression) lhs;
+                        return assignment(be, fe, fe.getType());
                     } else
                     if (lhs instanceof BinaryExpression) {
                         BinaryExpression lbe = (BinaryExpression) lhs;
@@ -894,6 +1014,19 @@ public class SandboxTransformer extends CompilationCustomizer {
         return clazz != null && clazz != Object.class && !Modifier.isAbstract(clazz.getModifiers());
     }
 
+
+    /**
+     * Whether Groovy may call a constructor when it converts a value to the given declared type. Dynamic and
+     * {@code Object} types are never converted, primitives, their wrappers and strings never through a constructor.
+     */
+    static boolean needsImplicitCastCheck(ClassNode type) {
+        if (type == null || ClassHelper.isDynamicTyped(type) || ClassHelper.isObjectType(type) || type.isGenericsPlaceHolder()) {
+            return false;
+        }
+        ClassNode unwrapped = ClassHelper.getUnwrapper(type);
+        return !ClassHelper.isPrimitiveType(type) && !ClassHelper.isPrimitiveType(unwrapped) && !ClassHelper.isStringType(type)
+                && !ClassHelper.isWrapperVoid(type);
+    }
 
     static final ClassNode checkerClass = new ClassNode(Checker.class);
     static final ClassNode castsClass = new ClassNode(SandboxCasts.class);
