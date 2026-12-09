@@ -29,6 +29,7 @@ import org.codehaus.groovy.control.customizers.CompilationCustomizer;
 import org.codehaus.groovy.runtime.ScriptBytecodeAdapter;
 import org.codehaus.groovy.syntax.Token;
 import org.codehaus.groovy.syntax.Types;
+import io.gravitee.policy.groovy.sandbox.SandboxCasts;
 import org.kohsuke.groovy.sandbox.impl.Checker;
 import org.kohsuke.groovy.sandbox.impl.Ops;
 import org.kohsuke.groovy.sandbox.impl.SandboxedMethodClosure;
@@ -697,13 +698,14 @@ public class SandboxTransformer extends CompilationCustomizer {
 
             if (exp instanceof CastExpression) {
                 CastExpression ce = (CastExpression) exp;
-                return makeCheckedCall("checkedCast",
+                // Routed through the policy's own cast check, which completes Checker.checkedCast.
+                return new StaticMethodCallExpression(castsClass, "checkedCast", new ArgumentListExpression(new Expression[] {
                         classExp(exp.getType()),
                         transform(ce.getExpression()),
                         boolExp(ce.isIgnoringAutoboxing()),
                         boolExp(ce.isCoerce()),
                         boolExp(ce.isStrict())
-                );
+                }));
             }
 
             return super.transform(exp);
@@ -894,6 +896,7 @@ public class SandboxTransformer extends CompilationCustomizer {
 
 
     static final ClassNode checkerClass = new ClassNode(Checker.class);
+    static final ClassNode castsClass = new ClassNode(SandboxCasts.class);
     static final ClassNode ScriptBytecodeAdapterClass = new ClassNode(ScriptBytecodeAdapter.class);
 
     /**

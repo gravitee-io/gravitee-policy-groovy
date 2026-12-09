@@ -18,7 +18,6 @@ package io.gravitee.policy.groovy.sandbox;
 import static java.util.Collections.emptyList;
 
 import groovy.lang.GString;
-import groovy.lang.GroovyClassLoader;
 import groovy.lang.Script;
 import io.gravitee.common.util.EnvironmentUtils;
 import java.io.BufferedReader;
@@ -380,7 +379,8 @@ public class SecuredResolver {
 
     /**
      * Indicates if the specified class has been defined in a Groovy script.
-     * For that, class must be loaded from Groovy class loader and must not be assignable to {@link Script} class (which means the class is the compiled script himself).
+     * For that, class must have been compiled by the sandbox's own class loader (see {@link SandboxClassLoader}) and must not
+     * be assignable to {@link Script} class (which means the class is the compiled script himself).
      *
      * For example, the following Groovy script will contains a <code>User</code> class which will be considered as a Groovy script defined class:
      * <pre>
@@ -395,7 +395,7 @@ public class SecuredResolver {
      * @return <code>true</code> if the class has been declared in a Groovy script, <code>false</code> else.
      */
     private boolean isGroovyScriptDefinedClass(Class<?> clazz) {
-        return clazz.getClassLoader() instanceof GroovyClassLoader && !Script.class.isAssignableFrom(clazz);
+        return SandboxClassLoader.isScriptClass(clazz) && !Script.class.isAssignableFrom(clazz);
     }
 
     /**
@@ -414,8 +414,7 @@ public class SecuredResolver {
      * @return <code>true</code> if the method has been declared in a Groovy script, <code>false</code> else.
      */
     private boolean isGroovyScriptDefinedMethod(Method method) {
-        Class<?> clazz = method.getDeclaringClass();
-        return clazz.getClassLoader() instanceof GroovyClassLoader && clazz != Script.class;
+        return SandboxClassLoader.isScriptClass(method.getDeclaringClass());
     }
 
     /**
