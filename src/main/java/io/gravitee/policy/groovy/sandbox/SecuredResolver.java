@@ -17,7 +17,9 @@ package io.gravitee.policy.groovy.sandbox;
 
 import static java.util.Collections.emptyList;
 
+import groovy.lang.Closure;
 import groovy.lang.GString;
+import groovy.lang.GroovyObject;
 import groovy.lang.Script;
 import io.gravitee.common.util.EnvironmentUtils;
 import java.io.BufferedReader;
@@ -27,6 +29,7 @@ import java.io.InputStreamReader;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
@@ -97,14 +100,76 @@ public class SecuredResolver {
 
     private static final List<String> ALLOWED_ARRAY_NATIVE_METHODS = Arrays.asList("getAt", "putAt", "getLength");
 
-    private static final String AS_TYPE_CONSTRUCTION_KEY = "asType#<init>";
+    private static final Object[] NO_VALUES = {};
 
-    // Prefixes the decision key of an own-method check, which must not share a key with the same member checked with
-    // the DGM fallback.
-    private static final String OWN_METHOD_KEY_PREFIX = "own#";
+    /**
+     * What a cached decision answers. Each check has its own kind, so two checks of the same member never share a
+     * decision.
+     */
+    private enum Check {
+        METHOD,
+        OWN_METHOD,
+        SUPER_METHOD,
+        CONSTRUCTOR,
+        AS_TYPE_CONSTRUCTION,
+        READ,
+        WRITE,
+    }
 
-    // Prefixes the decision key of a super call check, keyed by the superclass whose method runs.
-    private static final String SUPER_METHOD_KEY_PREFIX = "super#";
+    /**
+     * Identifies a decision within one class (the receiving class is the ClassValue key, so it does not appear here).
+     * {@code onInstance} tells an access on an instance from a static one, which Groovy resolves differently.
+     */
+    private record Decision(Check check, boolean onInstance, String member, List<Class<?>> argumentTypes) {
+        static Decision of(Check check, boolean onInstance, String member, Class<?>... argumentTypes) {
+            return new Decision(check, onInstance, member, List.of(argumentTypes));
+        }
+    }
+
+    /**
+     * The two directions of a property access, with the members Groovy runs for each: the accessors of the property,
+     * and the generic handler a class may declare for every name.
+     */
+    private enum PropertyAccess {
+        READ(Check.READ, "getProperty", "get", new Class<?>[] { String.class }) {
+            @Override
+            boolean isAccessor(Method method, String propertyName) {
+                String capitalized = StringUtils.capitalize(propertyName);
+                return (
+                    method.getParameterCount() == 0 &&
+                    (method.getName().equals("get" + capitalized) ||
+                        method.getName().equals("get" + propertyName) ||
+                        method.getName().equals("is" + capitalized))
+                );
+            }
+        },
+        WRITE(Check.WRITE, "setProperty", "set", new Class<?>[] { String.class, Object.class }) {
+            @Override
+            boolean isAccessor(Method method, String propertyName) {
+                return (
+                    method.getParameterCount() == 1 &&
+                    (method.getName().equals("set" + StringUtils.capitalize(propertyName)) || method.getName().equals("set" + propertyName))
+                );
+            }
+        };
+
+        final Check check;
+        final String handler;
+        final String genericAccessor;
+        final Class<?>[] handlerParameters;
+
+        PropertyAccess(Check check, String handler, String genericAccessor, Class<?>[] handlerParameters) {
+            this.check = check;
+            this.handler = handler;
+            this.genericAccessor = genericAccessor;
+            this.handlerParameters = handlerParameters;
+        }
+
+        /**
+         * Whether the method is one Groovy may run to access the property in this direction.
+         */
+        abstract boolean isAccessor(Method method, String propertyName);
+    }
 
     private static Map<Class<?>, List<Method>> methodsByType;
     private static Map<Class<?>, List<Field>> fieldsByType;
@@ -112,7 +177,17 @@ public class SecuredResolver {
     private static Set<Class<?>> annotations;
 
     private final Map<Class<?>, List<Method>> methodsByTypeAndSuperTypes;
-    private final Map<String, Boolean> resolved;
+    /**
+     * Decisions already taken, keyed first by the receiving class itself. A ClassValue keys by identity, so two classes
+     * sharing a name (such as classes of two scripts) cannot inherit each other's decisions, and it holds nothing
+     * strongly, so a redeployed classloader is still collected.
+     */
+    private final ClassValue<Map<Decision, Boolean>> resolved = new ClassValue<>() {
+        @Override
+        protected Map<Decision, Boolean> computeValue(Class<?> type) {
+            return new ConcurrentHashMap<>();
+        }
+    };
 
     private static SecuredResolver instance;
 
@@ -146,7 +221,6 @@ public class SecuredResolver {
     }
 
     private SecuredResolver() {
-        resolved = new ConcurrentHashMap<>();
         methodsByTypeAndSuperTypes = new ConcurrentHashMap<>();
     }
 
@@ -164,24 +238,17 @@ public class SecuredResolver {
     }
 
     public boolean isConstructorAllowed(Class<?> clazz, Object... constructorArgs) {
-        String key = getKey(clazz, "<init>", constructorArgs);
-
-        if (resolved.containsKey(key)) {
-            return resolved.get(key);
-        }
-
-        if (isGroovyScriptDefinedClass(clazz)) {
-            resolved.put(key, true);
-            return true;
-        }
-
         Class<?>[] argumentClasses = getClasses(constructorArgs);
-        Constructor<?> constructor = ConstructorUtils.getMatchingAccessibleConstructor(clazz, argumentClasses);
 
-        boolean constructorAllowed = constructorsByType.getOrDefault(clazz, emptyList()).contains(constructor);
-        resolved.put(key, constructorAllowed);
-
-        return constructorAllowed;
+        return decide(
+            clazz,
+            Decision.of(Check.CONSTRUCTOR, false, "<init>", argumentClasses),
+            () ->
+                isGroovyScriptDefinedClass(clazz) ||
+                constructorsByType
+                    .getOrDefault(clazz, emptyList())
+                    .contains(ConstructorUtils.getMatchingAccessibleConstructor(clazz, argumentClasses))
+        );
     }
 
     /**
@@ -190,18 +257,11 @@ public class SecuredResolver {
      * whitelisted: a partly whitelisted class would otherwise be reachable through its non-whitelisted constructors.
      */
     public boolean isAsTypeConstructionAllowed(Class<?> target) {
-        // Cannot collide with a member key, which always ends with its argument classes in brackets.
-        String key = target + "#" + AS_TYPE_CONSTRUCTION_KEY;
-        Boolean cachedDecision = resolved.get(key);
-
-        if (cachedDecision != null) {
-            return cachedDecision;
-        }
-
-        boolean allowed = isGroovyScriptDefinedClass(target) || hasOnlyWhitelistedConstructors(target);
-        resolved.put(key, allowed);
-
-        return allowed;
+        return decide(
+            target,
+            Decision.of(Check.AS_TYPE_CONSTRUCTION, false, "<init>"),
+            () -> isGroovyScriptDefinedClass(target) || hasOnlyWhitelistedConstructors(target)
+        );
     }
 
     private boolean hasOnlyWhitelistedConstructors(Class<?> target) {
@@ -211,94 +271,79 @@ public class SecuredResolver {
         return constructors.length > 0 && Arrays.stream(constructors).allMatch(whitelisted::contains);
     }
 
-    public boolean isGetPropertyAllowed(Object object, String propertyName) {
-        Class<?> objectClass = object instanceof Class ? (Class<?>) object : object.getClass();
-        String key = getKey(object, propertyName, new Object[0]);
-
-        if (resolved.containsKey(key)) {
-            return resolved.get(key);
-        }
-
-        if (isGroovyScriptDefinedClass(objectClass)) {
-            resolved.put(key, true);
-            return true;
-        }
-
-        // Try to find 'get' or 'is' method.
-        String[] getPrefixes = { "get", "is" };
-
-        for (String prefix : getPrefixes) {
-            String getter = prefix + StringUtils.capitalize(propertyName);
-            if (isMethodAllowed(object, getter)) {
-                resolved.put(key, true);
-                return true;
-            }
-        }
-
-        // Try to find accessible class property.
+    private boolean isFieldAllowed(Class<?> objectClass, String propertyName) {
         Field field = FieldUtils.getDeclaredField(objectClass, propertyName);
 
-        if (field != null && getAllowedFields(objectClass).contains(field)) {
-            resolved.put(key, true);
-            return true;
-        }
-
-        return false;
+        return field != null && getAllowedFields(objectClass).contains(field);
     }
 
+    /**
+     * Whether the property may be read from the receiver: an instance, or a class for a static property.
+     */
+    public boolean isGetPropertyAllowed(Object object, String propertyName) {
+        return isPropertyAllowed(object, !(object instanceof Class<?>), propertyName, PropertyAccess.READ, NO_VALUES);
+    }
+
+    /**
+     * Whether the property may be written to the receiver: an instance, or a class for a static property.
+     */
     public boolean isSetPropertyAllowed(Object object, String propertyName, Object propertyValue) {
-        Class<?> objectClass = object instanceof Class ? (Class<?>) object : object.getClass();
-        String key = getKey(object, propertyName, new Object[0]);
+        return isPropertyAllowed(object, !(object instanceof Class<?>), propertyName, PropertyAccess.WRITE, new Object[] { propertyValue });
+    }
 
-        if (resolved.containsKey(key)) {
-            return resolved.get(key);
+    /**
+     * Whether the property may be written to an instance of the given class, as Groovy does with named arguments once
+     * it has built the instance.
+     */
+    public boolean isInstancePropertyWriteAllowed(Class<?> type, String propertyName, Object propertyValue) {
+        return isPropertyAllowed(type, true, propertyName, PropertyAccess.WRITE, new Object[] { propertyValue });
+    }
+
+    private boolean isPropertyAllowed(Object receiver, boolean onInstance, String propertyName, PropertyAccess access, Object[] values) {
+        Class<?> objectClass = receiverClass(receiver);
+        Class<?>[] valueClasses = getClasses(values);
+
+        return decide(objectClass, Decision.of(access.check, onInstance, propertyName, valueClasses), () -> {
+            if (onInstance && javaPropertyHandler(objectClass, access) != null) {
+                // Every access of that direction on such an object runs that Java method, whatever the name.
+                return isMethodAllowed(receiver, access.handler, prepend(propertyName, values));
+            }
+
+            return (
+                isScriptDeclaredProperty(objectClass, propertyName, access) ||
+                isAccessorAllowed(receiver, propertyName, access, values) ||
+                isFieldAllowed(objectClass, propertyName)
+            );
+        });
+    }
+
+    /**
+     * Whether one of the accessors Groovy recognises for the property, in that direction, is allowed.
+     */
+    private boolean isAccessorAllowed(Object receiver, String propertyName, PropertyAccess access, Object[] values) {
+        String capitalized = StringUtils.capitalize(propertyName);
+
+        if (access == PropertyAccess.READ) {
+            return isMethodAllowed(receiver, "get" + capitalized) || isMethodAllowed(receiver, "is" + capitalized);
         }
 
-        if (isGroovyScriptDefinedClass(objectClass)) {
-            resolved.put(key, true);
-            return true;
-        }
-
-        // Try to find 'set' method.
-        String getter = "set" + StringUtils.capitalize(propertyName);
-
-        if (isMethodAllowed(object, getter, propertyValue)) {
-            resolved.put(key, true);
-            return true;
-        }
-
-        // Try to find accessible class property.
-        Field field = FieldUtils.getDeclaredField(objectClass, propertyName);
-
-        if (field != null && getAllowedFields(objectClass).contains(field)) {
-            resolved.put(key, true);
-            return true;
-        }
-
-        return false;
+        return isMethodAllowed(receiver, "set" + capitalized, values);
     }
 
     public boolean isMethodAllowed(Object object, String methodName, Object... methodArgs) {
-        Class<?> objectClass = object instanceof Class ? (Class<?>) object : object.getClass();
-        String key = getKey(objectClass, methodName, methodArgs);
-
-        if (resolved.containsKey(key)) {
-            return resolved.get(key);
-        }
-
-        if (object instanceof Number && NUMBER_MATH_METHOD_NAMES.contains(methodName)) {
-            // Synthetic methods like Integer.plus(Integer).
-            resolved.put(key, true);
-            return true;
-        }
-
+        Class<?> objectClass = receiverClass(object);
         Class<?>[] argumentClasses = getClasses(methodArgs);
+        boolean onInstance = !(object instanceof Class<?>);
 
-        boolean methodAllowed =
-            isMethodAllowed(objectClass, methodName, argumentClasses) || isDGMAllowed(objectClass, methodName, argumentClasses);
-        resolved.put(key, methodAllowed);
-
-        return methodAllowed;
+        return decide(
+            objectClass,
+            Decision.of(Check.METHOD, onInstance, methodName, argumentClasses),
+            () ->
+                // Synthetic methods like Integer.plus(Integer).
+                (object instanceof Number && NUMBER_MATH_METHOD_NAMES.contains(methodName)) ||
+                isMethodAllowed(objectClass, methodName, argumentClasses) ||
+                isDGMAllowed(objectClass, methodName, argumentClasses)
+        );
     }
 
     /**
@@ -306,18 +351,13 @@ public class SecuredResolver {
      * default Groovy methods (DGM). Distinguishes a class's own {@code getAt}/{@code putAt} from the generic DGM ones.
      */
     public boolean isOwnMethodAllowed(Object object, String methodName, Object... methodArgs) {
-        Class<?> objectClass = object instanceof Class ? (Class<?>) object : object.getClass();
-        String key = OWN_METHOD_KEY_PREFIX + getKey(objectClass, methodName, methodArgs);
-        Boolean cachedDecision = resolved.get(key);
+        Class<?> objectClass = receiverClass(object);
+        Class<?>[] argumentClasses = getClasses(methodArgs);
+        boolean onInstance = !(object instanceof Class<?>);
 
-        if (cachedDecision != null) {
-            return cachedDecision;
-        }
-
-        boolean allowed = isMethodAllowed(objectClass, methodName, getClasses(methodArgs));
-        resolved.put(key, allowed);
-
-        return allowed;
+        return decide(objectClass, Decision.of(Check.OWN_METHOD, onInstance, methodName, argumentClasses), () ->
+            isMethodAllowed(objectClass, methodName, argumentClasses)
+        );
     }
 
     /**
@@ -330,22 +370,17 @@ public class SecuredResolver {
             return false;
         }
 
-        String key = SUPER_METHOD_KEY_PREFIX + getKey(superclass, methodName, methodArgs);
-        Boolean cachedDecision = resolved.get(key);
-
-        if (cachedDecision != null) {
-            return cachedDecision;
-        }
-
         Class<?>[] argumentClasses = getClasses(methodArgs);
-        Method target = findMethodInHierarchy(superclass, methodName, argumentClasses);
-        boolean allowed =
-            (target != null && isGroovyScriptDefinedMethod(target)) ||
-            isMethodAllowed(superclass, methodName, argumentClasses) ||
-            isDGMAllowed(superclass, methodName, argumentClasses);
-        resolved.put(key, allowed);
 
-        return allowed;
+        return decide(superclass, Decision.of(Check.SUPER_METHOD, true, methodName, argumentClasses), () -> {
+            Method target = findMethodInHierarchy(superclass, methodName, argumentClasses);
+
+            return (
+                (target != null && isGroovyScriptDefinedMethod(target)) ||
+                isMethodAllowed(superclass, methodName, argumentClasses) ||
+                isDGMAllowed(superclass, methodName, argumentClasses)
+            );
+        });
     }
 
     /**
@@ -443,6 +478,169 @@ public class SecuredResolver {
     }
 
     /**
+     * Whether a property of the given class resolves, in that direction, to a member a script wrote: a field, an
+     * accessor of that direction or a dynamic property handler declared by one of its script classes. Members a script
+     * class inherits from a Java class are not covered and follow the whitelist, exactly as on that Java class, and a
+     * script member does not cover them either: a property Groovy may resolve to an inherited Java field or accessor
+     * of that direction is never decided here.
+     * <p/>
+     * A closure keeps resolving any name, as before: Groovy looks it up on the closure's owner and delegate.
+     * <p/>
+     * A name only handled dynamically ({@code propertyMissing} and the like) is not trusted when a Java class of the
+     * hierarchy offers a generic accessor ({@code get(String)} / {@code set(String, Object)}): Groovy tries that one
+     * first.
+     */
+    private boolean isScriptDeclaredProperty(Class<?> clazz, String propertyName, PropertyAccess access) {
+        if (Closure.class.isAssignableFrom(clazz)) {
+            return isGroovyScriptDefinedClass(clazz);
+        }
+
+        Set<Class<?>> scriptTypes = scriptTypesOf(clazz);
+
+        if (scriptTypes.isEmpty() || reachesJavaMember(clazz, propertyName, access)) {
+            return false;
+        }
+
+        boolean dynamic = false;
+
+        for (Class<?> type : scriptTypes) {
+            if (declaresField(type, propertyName) || declaresAccessor(type, propertyName, access)) {
+                return true;
+            }
+
+            dynamic |=
+                declaresMethod(type, "propertyMissing", 1) ||
+                declaresMethod(type, "propertyMissing", 2) ||
+                declaresMethod(type, "getProperty", 1) ||
+                declaresMethod(type, "setProperty", 2);
+        }
+
+        return dynamic && javaMethod(clazz, access.genericAccessor, access.handlerParameters) == null;
+    }
+
+    /**
+     * Whether Groovy may resolve the property, in that direction, to a field or an accessor declared by a Java class of
+     * the hierarchy: the closest declaration of each name wins, as an override or a hiding field would.
+     */
+    private boolean reachesJavaMember(Class<?> clazz, String propertyName, PropertyAccess access) {
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            if (declaresField(type, propertyName)) {
+                if (!isGroovyScriptDefinedClass(type)) {
+                    return true;
+                }
+                break;
+            }
+        }
+
+        Set<String> overridden = new HashSet<>();
+
+        for (Class<?> type = clazz; type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (!method.isSynthetic() && access.isAccessor(method, propertyName) && overridden.add(signature(method))) {
+                    if (!isGroovyScriptDefinedClass(type)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Default accessors of the Java interfaces the class implements.
+        for (Method method : clazz.getMethods()) {
+            if (
+                access.isAccessor(method, propertyName) &&
+                !overridden.contains(signature(method)) &&
+                !isGroovyScriptDefinedClass(method.getDeclaringClass())
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static String signature(Method method) {
+        return method.getName() + Arrays.toString(method.getParameterTypes());
+    }
+
+    /**
+     * The {@code getProperty(String)} (or {@code setProperty(String, Object)}) a Java class of the hierarchy declares
+     * in place of the default one of {@link GroovyObject}, if any. Groovy hands every property read (or write) of
+     * the object to it.
+     */
+    private Method javaPropertyHandler(Class<?> clazz, PropertyAccess access) {
+        // A closure resolves names against its owner and delegate, which the sandbox checks on their own.
+        if (!GroovyObject.class.isAssignableFrom(clazz) || !isGroovyScriptDefinedClass(clazz) || Closure.class.isAssignableFrom(clazz)) {
+            return null;
+        }
+
+        return javaMethod(clazz, access.handler, access.handlerParameters);
+    }
+
+    /**
+     * The public method of that signature, unless it is written by a script or is the default of
+     * {@link GroovyObject}.
+     */
+    private Method javaMethod(Class<?> clazz, String name, Class<?>[] parameterTypes) {
+        try {
+            Method method = clazz.getMethod(name, parameterTypes);
+            Class<?> declaringClass = method.getDeclaringClass();
+
+            return declaringClass == GroovyObject.class || isGroovyScriptDefinedClass(declaringClass) ? null : method;
+        } catch (NoSuchMethodException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The script classes a class is made of: itself and its superclasses up to the first Java one, and the script
+     * interfaces they implement (whose constants a property read reaches).
+     */
+    private Set<Class<?>> scriptTypesOf(Class<?> clazz) {
+        Set<Class<?>> types = new LinkedHashSet<>();
+
+        for (Class<?> type = clazz; type != null && isGroovyScriptDefinedClass(type); type = type.getSuperclass()) {
+            types.add(type);
+        }
+
+        for (Class<?> type : ClassUtils.getAllInterfacesForClassAsSet(clazz)) {
+            if (isGroovyScriptDefinedClass(type)) {
+                types.add(type);
+            }
+        }
+
+        return types;
+    }
+
+    private static boolean declaresField(Class<?> type, String name) {
+        try {
+            type.getDeclaredField(name);
+            return true;
+        } catch (NoSuchFieldException e) {
+            return false;
+        }
+    }
+
+    private static boolean declaresAccessor(Class<?> type, String propertyName, PropertyAccess access) {
+        for (Method method : type.getDeclaredMethods()) {
+            if (!method.isSynthetic() && access.isAccessor(method, propertyName)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean declaresMethod(Class<?> type, String name, int parameterCount) {
+        for (Method method : type.getDeclaredMethods()) {
+            if (!method.isSynthetic() && method.getName().equals(name) && method.getParameterCount() == parameterCount) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Indicates if the method has been defined in a Groovy script.
      *
      * For example, the following Groovy script declares a method <code>myMethod</code> and will be considered as well:
@@ -497,10 +695,40 @@ public class SecuredResolver {
         return fieldsByType.getOrDefault(clazz, emptyList());
     }
 
-    private String getKey(Object object, String methodName, Object[] methodArgs) {
-        Class<?>[] argumentClasses = getClasses(methodArgs);
+    /**
+     * Returns the decision already taken for that key on the receiving class, or takes it and keeps it.
+     * <p/>
+     * Deliberately a get() followed by a put() rather than a computeIfAbsent(): a decision may re-enter through another
+     * check on the same receiving class, hence on this very map, and a nested computeIfAbsent() on a ConcurrentHashMap
+     * is rejected as a recursive update.
+     */
+    private boolean decide(Class<?> receiverClass, Decision key, BooleanSupplier decision) {
+        Map<Decision, Boolean> decisions = resolved.get(receiverClass);
+        Boolean cachedDecision = decisions.get(key);
 
-        return (object instanceof Class<?> ? object : object.getClass()) + "#" + methodName + Arrays.toString(argumentClasses);
+        if (cachedDecision != null) {
+            return cachedDecision;
+        }
+
+        boolean allowed = decision.getAsBoolean();
+        decisions.put(key, allowed);
+
+        return allowed;
+    }
+
+    private static Object[] prepend(Object first, Object[] others) {
+        Object[] all = new Object[others.length + 1];
+        all[0] = first;
+        System.arraycopy(others, 0, all, 1, others.length);
+
+        return all;
+    }
+
+    /**
+     * The class a check applies to: a static access carries the class itself, anything else its instance.
+     */
+    private static Class<?> receiverClass(Object object) {
+        return object instanceof Class<?> ? (Class<?>) object : object.getClass();
     }
 
     /**
