@@ -113,7 +113,8 @@ public class SecuredInterceptor extends GroovyInterceptor {
 
     @Override
     public Object onSuperCall(Invoker invoker, Class senderType, Object receiver, String method, Object... args) throws Throwable {
-        if (SecuredResolver.getInstance().isMethodAllowed(receiver, method, args)) {
+        // A super call runs the superclass method, which is what must be allowed, not the override of the receiver.
+        if (SecuredResolver.getInstance().isSuperMethodAllowed(senderType.getSuperclass(), method, args)) {
             // groovy-sandbox's default super-call dispatch resolves the method against
             // senderType.getSuperclass(). Since Groovy 4 the meta method index for super calls became
             // strict (methodsForSuper(sender) only holds sender's super methods), so passing the
@@ -127,7 +128,9 @@ public class SecuredInterceptor extends GroovyInterceptor {
             }
         }
 
-        throw new SecurityException("Failed to resolve method [ " + prettyPrint(receiver, method, args) + " ]");
+        throw new SecurityException(
+            "Failed to resolve method [ " + prettyPrint(senderType.getSuperclass(), "super." + method, args) + " ]"
+        );
     }
 
     @Override

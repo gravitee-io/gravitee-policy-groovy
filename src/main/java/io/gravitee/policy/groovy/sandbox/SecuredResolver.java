@@ -92,6 +92,9 @@ public class SecuredResolver {
     // the DGM fallback.
     private static final String OWN_METHOD_KEY_PREFIX = "own#";
 
+    // Prefixes the decision key of a super call check, keyed by the superclass whose method runs.
+    private static final String SUPER_METHOD_KEY_PREFIX = "super#";
+
     private final Whitelist whitelist;
     /**
      * Decisions already taken, keyed first by the receiving class itself. A ClassValue keys by identity, so two classes
@@ -284,6 +287,47 @@ public class SecuredResolver {
         }
 
         return remember(decisions, key, isMethodAllowed(objectClass, methodName, argumentClasses));
+    }
+
+    /**
+     * Whether {@code super.methodName(args)} may run from a subclass of {@code superclass}. The method that runs is
+     * the one {@code superclass} declares or inherits, never an override of the calling class, so the decision is
+     * taken on {@code superclass} alone. A method written by a script, whatever its visibility, stays allowed.
+     */
+    public boolean isSuperMethodAllowed(Class<?> superclass, String methodName, Object... methodArgs) {
+        if (superclass == null) {
+            return false;
+        }
+
+        Map<String, Boolean> decisions = resolved.get(superclass);
+        Class<?>[] argumentClasses = getClasses(methodArgs);
+        String key = SUPER_METHOD_KEY_PREFIX + memberKey(methodName, argumentClasses);
+        Boolean cachedDecision = decisions.get(key);
+
+        if (cachedDecision != null) {
+            return cachedDecision;
+        }
+
+        Method target = findMethodInHierarchy(superclass, methodName, argumentClasses);
+        boolean allowed =
+            (target != null && isGroovyScriptDefinedMethod(target)) ||
+            isMethodAllowed(superclass, methodName, argumentClasses) ||
+            isDGMAllowed(superclass, methodName, argumentClasses);
+
+        return remember(decisions, key, allowed);
+    }
+
+    /**
+     * The method of that name a call on {@code clazz} would run, whatever its visibility (a super call may reach a
+     * protected method).
+     */
+    private static Method findMethodInHierarchy(Class<?> clazz, String methodName, Class<?>[] argumentClasses) {
+        try {
+            return MethodUtils.getMatchingMethod(clazz, methodName, argumentClasses);
+        } catch (RuntimeException e) {
+            // Ambiguous or inaccessible: no script method is trusted on that basis.
+            return null;
+        }
     }
 
     /**
