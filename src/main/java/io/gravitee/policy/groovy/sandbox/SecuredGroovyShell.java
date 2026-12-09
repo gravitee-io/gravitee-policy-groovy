@@ -69,7 +69,7 @@ public class SecuredGroovyShell {
         Thread.currentThread().setContextClassLoader(loader);
     }
 
-    private final GroovyShell groovyShell;
+    private final SandboxClassLoader classLoader;
     private final Cache<String, Class<?>> sources;
     private final GroovyInterceptor groovyInterceptor;
 
@@ -116,7 +116,8 @@ public class SecuredGroovyShell {
             conf.addCompilationCustomizers(new InterfaceSafeTimedInterruptCustomizer(timedInterruptParams));
         }
 
-        this.groovyShell = new GroovyShell(conf);
+        // A dedicated loader type: the sandbox only trusts classes compiled by it (see SandboxClassLoader).
+        this.classLoader = new SandboxClassLoader(GroovyShell.class.getClassLoader(), conf);
 
         // Create a groovy interceptor to intercept all calls and check if they are allowed or not.
         this.groovyInterceptor = new SecuredInterceptor();
@@ -173,7 +174,7 @@ public class SecuredGroovyShell {
         try {
             return sources.get(key, () -> {
                 GroovyCodeSource gcs = new GroovyCodeSource(script, key, GroovyShell.DEFAULT_CODE_BASE);
-                return groovyShell.getClassLoader().parseClass(gcs, true);
+                return classLoader.parseClass(gcs, true);
             });
         } catch (Exception e) {
             final Throwable cause = e.getCause();

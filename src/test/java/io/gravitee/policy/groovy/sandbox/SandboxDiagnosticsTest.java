@@ -26,7 +26,6 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import groovy.lang.Binding;
-import groovy.lang.GroovyClassLoader;
 import io.gravitee.policy.api.PolicyContextProvider;
 import io.gravitee.policy.groovy.GroovyInitializer;
 import io.gravitee.policy.groovy.model.http.BindableHttpRequest;
@@ -35,6 +34,7 @@ import java.io.InputStream;
 import java.util.List;
 import java.util.Set;
 import java.util.StringJoiner;
+import org.codehaus.groovy.control.CompilerConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -133,7 +133,7 @@ class SandboxDiagnosticsTest {
     void shouldNotLetAScriptDefinedClassUnlockASameNamedJavaClass() throws Exception {
         SecuredResolver.initialize(null);
 
-        Class<?> declaredByScript = new GroovyClassLoader().parseClass(
+        Class<?> declaredByScript = new SandboxClassLoader(getClass().getClassLoader(), new CompilerConfiguration()).parseClass(
             "package io.gravitee.policy.groovy.sandbox\nclass CacheCollisionProbe { def probe() { 'from groovy' } }"
         );
 

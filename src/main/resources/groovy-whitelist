@@ -1006,7 +1006,6 @@ method org.codehaus.groovy.runtime.DefaultGroovyMethods withIndex java.util.Iter
 method org.codehaus.groovy.runtime.DefaultGroovyMethods withIndex java.util.Iterator int
 method org.codehaus.groovy.runtime.DefaultGroovyMethods withLazyDefault java.util.List groovy.lang.Closure
 method org.codehaus.groovy.runtime.DefaultGroovyMethods withLazyDefault java.util.List groovy.lang.Closure
-method org.codehaus.groovy.runtime.DefaultGroovyMethods withTraits java.lang.Object java.lang.Class[]
 method org.codehaus.groovy.runtime.DefaultGroovyMethods xor java.lang.Boolean java.lang.Boolean
 method org.codehaus.groovy.runtime.DefaultGroovyMethods xor java.lang.Number java.lang.Number
 method org.codehaus.groovy.runtime.DefaultGroovyMethods xor java.util.BitSet java.util.BitSet

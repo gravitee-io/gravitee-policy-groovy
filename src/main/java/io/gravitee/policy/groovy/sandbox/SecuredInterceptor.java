@@ -15,6 +15,7 @@
  */
 package io.gravitee.policy.groovy.sandbox;
 
+import groovy.lang.Closure;
 import groovy.lang.GroovyRuntimeException;
 import groovy.lang.MetaClass;
 import groovy.lang.MetaMethod;
@@ -384,9 +385,33 @@ public class SecuredInterceptor extends GroovyInterceptor {
             return;
         }
 
+        guardInterfaceCoercion(source, target);
+
         if (reachesConstructorViaAsType(target) && !SecuredResolver.getInstance().isAsTypeConstructionAllowed(target)) {
             throw new SecurityException("Failed to resolve constructor [" + prettyPrint(target, "<init>", source) + "]");
         }
+    }
+
+    /**
+     * Coercing a value to an interface it does not implement is limited to the values meant for it: a closure or a map
+     * implementing the interface, or an object of the script. The standard {@code java.util} collection and map
+     * interfaces keep their usual conversions.
+     */
+    static void guardInterfaceCoercion(Object source, Class<?> target) {
+        if (
+            source == null ||
+            target == null ||
+            !target.isInterface() ||
+            target.isInstance(source) ||
+            source instanceof Closure<?> ||
+            source instanceof Map<?, ?> ||
+            isStandardJdkCollection(target) ||
+            SandboxClassLoader.isScriptClass(source.getClass())
+        ) {
+            return;
+        }
+
+        throw new SecurityException("Failed to coerce [" + source.getClass().getName() + "] to interface [" + target.getName() + "]");
     }
 
     private static boolean reachesConstructorViaAsType(Class<?> target) {
