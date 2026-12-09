@@ -136,7 +136,7 @@ final class ImplicitCasts {
         for (Map.Entry<?, ?> entry : namedArguments.entrySet()) {
             String name = String.valueOf(entry.getKey());
 
-            if (!resolver().isSetPropertyAllowed(type, name, entry.getValue())) {
+            if (!resolver().isInstancePropertyWriteAllowed(type, name, entry.getValue())) {
                 throw new SecurityException("Failed to resolve setter method or field [" + type.getName() + " " + name + "]");
             }
 
