@@ -4,6 +4,7 @@ class groovy.json.JsonParserType
 class groovy.json.JsonSlurper
 class groovy.xml.slurpersupport.Node
 class groovy.xml.slurpersupport.NodeChild
+class io.gravitee.am.model.oauth2.AuthorizationDetails
 class io.gravitee.am.model.safe.ClientProperties
 class io.gravitee.am.model.safe.DomainProperties
 class io.gravitee.am.model.safe.UserProperties
