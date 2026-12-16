@@ -484,6 +484,13 @@ spec:
 
 ## Changelog
 
+### [5.3.0](https://github.com/gravitee-io/gravitee-policy-groovy/compare/5.2.4...5.3.0) (2026-12-16)
+
+
+##### Features
+
+* add AM AuthorizationDetails to whitelist ([bc56aac](https://github.com/gravitee-io/gravitee-policy-groovy/commit/bc56aac8c670a2a39c35e7bcbca690a411effcce))
+
 #### [5.2.4](https://github.com/gravitee-io/gravitee-policy-groovy/compare/5.2.3...5.2.4) (2026-12-09)
 
 
